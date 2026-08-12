@@ -28,6 +28,14 @@ from analyzer.stats import (
 )
 from coach.weekly_report import generate_weekly_report
 from coach.convergence import auto_converge, get_convergence_timeline
+from coach.system_builder import (
+    extract_personal_system, compare_with_specimen,
+    generate_dimension_suggestions,
+)
+from specimens.loader import (
+    load_specimens, get_specimen_names, get_dimension_ids,
+    STANDARD_DIMENSIONS, import_from_text,
+)
 
 # ── 页面配置 ──
 st.set_page_config(
@@ -49,7 +57,7 @@ if not DEEPSEEK_API_KEY:
 
 page = st.sidebar.radio(
     "导航",
-    ["📝 交易录入", "📊 仪表盘", "🎯 训练任务", "📋 交易记录", "🤖 AI周报", "🔍 收敛建议"],
+    ["📝 交易录入", "📊 仪表盘", "🎯 训练任务", "📋 交易记录", "🤖 AI周报", "🔍 收敛建议", "🔧 系统构建"],
 )
 
 # ── 当前任务状态条 ──
@@ -594,3 +602,154 @@ elif page == "🔍 收敛建议":
                     st.metric("胜率", f"{r['win_rate']}%")
                 with col3:
                     st.metric("交易数", r.get("total_trades", 0))
+
+
+# ═══════════════════════════════════════════
+# 🔧 系统构建
+# ═══════════════════════════════════════════
+elif page == "🔧 系统构建":
+    st.header("🔧 交易系统构建")
+    st.caption("你的系统维度从交易记录自动长出来 | 标本库提供参考选项，不提供答案")
+
+    personal = extract_personal_system()
+
+    tab1, tab2, tab3 = st.tabs(["📐 我的系统", "📚 标本库", "📥 导入新标本"])
+
+    # ── Tab 1: 我的系统 ──
+    with tab1:
+        if personal["status"] == "insufficient_data":
+            st.info(personal["message"])
+        else:
+            # 完成度
+            st.progress(
+                personal["completion_pct"] / 100,
+                text=f"系统完整度: {personal['completion_pct']}% ({personal['covered_count']}/{personal['total_dimensions']} 维度)"
+            )
+
+            dims = personal["dimensions"]
+            st.divider()
+
+            # 按维度展示
+            for d in STANDARD_DIMENSIONS:
+                dim_id = d["id"]
+                dim_data = dims.get(dim_id, {})
+                has_value = dim_data.get("rule") is not None
+
+                with st.container(border=True):
+                    col1, col2, col3 = st.columns([3, 5, 1])
+                    with col1:
+                        status_icon = "✅" if has_value else "⚪"
+                        st.markdown(f"{d['icon']} **{d['name']}** {status_icon}")
+                        st.caption(d["description"])
+                    with col2:
+                        if has_value:
+                            st.markdown(f"**当前规则：** {dim_data['rule']}")
+                            if dim_data.get("win_rate"):
+                                st.caption(f"胜率: {dim_data['win_rate']}% | 来源: {dim_data['source']}")
+                        else:
+                            st.markdown("_尚未发现模式_")
+                    with col3:
+                        if not has_value and personal["total_trades"] >= 5:
+                            if st.button("💡 查看参考", key=f"btn_ref_{dim_id}"):
+                                st.session_state[f"suggest_{dim_id}"] = True
+
+                    # 展开建议
+                    if st.session_state.get(f"suggest_{dim_id}"):
+                        st.divider()
+                        st.markdown("### 💡 标本库中的参考做法")
+                        from specimens.loader import get_all_dimension_values
+                        values = get_all_dimension_values(dim_id)
+                        if values:
+                            for v in values[:8]:
+                                st.markdown(f"- {v}")
+
+                        # AI建议
+                        if DEEPSEEK_API_KEY:
+                            with st.spinner("🤖 生成个性化建议..."):
+                                suggestion = generate_dimension_suggestions(personal, dim_id)
+                            st.markdown(suggestion)
+
+                        if st.button("关闭", key=f"btn_close_{dim_id}"):
+                            del st.session_state[f"suggest_{dim_id}"]
+                            st.rerun()
+
+    # ── Tab 2: 标本库 ──
+    with tab2:
+        specimens = load_specimens()
+        if not specimens:
+            st.info("标本库为空，等待AI收集经典交易系统... 你也可以在'导入新标本'页手动添加。")
+        else:
+            st.markdown(f"共 {len(specimens)} 个参考系统")
+
+            # 选择标本对比
+            selected = st.selectbox(
+                "选择标本与你的系统对比",
+                ["（不对比）"] + [s["name"] for s in specimens],
+            )
+
+            if selected != "（不对比）" and personal["status"] != "insufficient_data":
+                comparison = compare_with_specimen(personal, selected)
+                if "error" not in comparison:
+                    st.subheader(f"📊 对比：你的系统 vs {comparison['specimen_name']}")
+                    st.caption(f"来源：{comparison['specimen_source']} | {comparison['specimen_summary']}")
+
+                    for c in comparison["comparison"]:
+                        with st.container(border=True):
+                            col_y, col_r = st.columns([1, 1])
+                            with col_y:
+                                gap_icon = "✅" if c["gap"] == "filled" else ("🟡" if c["gap"] == "partial" else "❌")
+                                st.markdown(f"{gap_icon} **{c['dimension_name']}**")
+                                your = c["your_value"] or "—"
+                                st.caption(f"你的：{your}")
+                            with col_r:
+                                ref = c["ref_value"] or "—"
+                                st.caption(f"{selected}：{ref}")
+
+            # 浏览所有标本
+            st.divider()
+            st.subheader("📚 标本详情")
+            for s in specimens:
+                with st.expander(f"{s['name']} — {s.get('source', '')}"):
+                    st.markdown(f"**适用市场**：{s.get('market_type', 'N/A')} | **时代**：{s.get('era', 'N/A')}")
+                    st.caption(s.get("summary", ""))
+                    if s.get("dimensions"):
+                        dim_names = {d["id"]: d for d in STANDARD_DIMENSIONS}
+                        for dim_id, dim_data in s["dimensions"].items():
+                            info = dim_names.get(dim_id, {})
+                            icon = info.get("icon", "•")
+                            name = info.get("name", dim_id)
+                            rule = dim_data.get("rule", "") if isinstance(dim_data, dict) else dim_data
+                            if rule:
+                                st.markdown(f"{icon} **{name}**：{rule}")
+
+    # ── Tab 3: 导入新标本 ──
+    with tab3:
+        st.subheader("📥 导入新交易系统标本")
+        st.markdown("从小红书/公众号/书籍中看到的交易系统，粘贴文本让AI自动提取维度。")
+
+        source_text = st.text_area(
+            "粘贴交易系统描述文本（至少50字）",
+            height=200,
+            placeholder="例如：海龟交易法则的核心是趋势跟踪。入场规则是价格突破20日高点做多..."
+        )
+
+        if st.button("🤖 AI提取并导入", type="primary", disabled=len(source_text) < 50):
+            if not DEEPSEEK_API_KEY:
+                st.error("请先配置 DeepSeek API Key")
+            else:
+                with st.spinner("AI正在分析并提取交易系统维度..."):
+                    result = import_from_text(source_text)
+                if "error" in result:
+                    st.error(result["error"])
+                else:
+                    st.success(f"已导入：{result.get('name', '未命名系统')}")
+                    st.json(result)
+                    st.rerun()
+
+        # 已有标本管理
+        specimens = load_specimens()
+        if specimens:
+            st.divider()
+            st.caption(f"当前标本库：{len(specimens)} 个系统")
+            names = [s["name"] for s in specimens]
+            st.markdown("\n".join(f"- {n}" for n in names))
