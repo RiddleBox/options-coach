@@ -28,6 +28,9 @@ from analyzer.stats import (
 )
 from coach.weekly_report import generate_weekly_report
 from coach.convergence import auto_converge, get_convergence_timeline
+from onboarding.knowledge import (
+    get_cards, get_onboarding_complete, mark_onboarding_complete,
+)
 from coach.system_builder import (
     extract_personal_system, compare_with_specimen,
     generate_dimension_suggestions,
@@ -48,6 +51,36 @@ st.set_page_config(
 # ── 初始化数据库 ──
 init_db()
 
+# ── 新手引导检测 ──
+show_onboarding = not get_onboarding_complete()
+
+if show_onboarding:
+    st.title("👋 欢迎来到期权交易AI教练")
+    st.subheader("先花3分钟了解期权基础概念，然后开始第一笔交易。")
+
+    st.markdown("---")
+    cards = get_cards(0)
+    for i, card in enumerate(cards):
+        with st.container(border=True):
+            st.markdown(f"### {card.icon} {i+1}. {card.title}")
+            st.markdown(card.content)
+            if card.tip:
+                st.info(f"💡 {card.tip}")
+
+    st.markdown("---")
+    col_btn1, col_btn2 = st.columns(2)
+    with col_btn1:
+        if st.button("✅ 我明白了，开始交易", type="primary", use_container_width=True):
+            mark_onboarding_complete()
+            # 自动创建第一周任务
+            from engine.task_engine import create_week_task
+            create_week_task(1)
+            st.rerun()
+    with col_btn2:
+        st.button("📖 稍后再看", use_container_width=True, on_click=mark_onboarding_complete)
+
+    st.stop()
+
 # ── 侧边栏导航 ──
 st.sidebar.title("📈 期权交易AI教练")
 
@@ -57,7 +90,7 @@ if not DEEPSEEK_API_KEY:
 
 page = st.sidebar.radio(
     "导航",
-    ["📝 交易录入", "📊 仪表盘", "🎯 训练任务", "📋 交易记录", "🤖 AI周报", "🔍 收敛建议", "🔧 系统构建"],
+    ["📝 交易录入", "📊 仪表盘", "📖 知识卡片", "🎯 训练任务", "📋 交易记录", "🤖 AI周报", "🔍 收敛建议", "🔧 系统构建"],
 )
 
 # ── 当前任务状态条 ──
@@ -396,6 +429,43 @@ elif page == "📊 仪表盘":
 
 
 # ═══════════════════════════════════════════
+# 📖 知识卡片
+# ═══════════════════════════════════════════
+elif page == "📖 知识卡片":
+    st.header("📖 知识卡片")
+
+    current_phase = get_current_phase()
+
+    tab_l1, tab_l3 = st.tabs(["🟢 入门基础 (期权是什么)", "📈 阶段知识 (做任务时学)"])
+
+    with tab_l1:
+        for card in get_cards(0):
+            with st.expander(f"{card.icon} {card.title}", expanded=False):
+                st.markdown(card.content)
+                if card.tip:
+                    st.info(f"💡 {card.tip}")
+
+    with tab_l3:
+        phases_available = [1, 2, 3, 4, 5]
+        selected_phase = st.selectbox(
+            "查看哪个阶段的知识？",
+            phases_available,
+            index=min(current_phase - 1, 4) if current_phase > 0 else 0,
+            format_func=lambda p: f"阶段{p}" + (f"·{['固定品种','自由行权价','双品种切换','止盈止损训练','进阶系统构建'][p-1]}" if p <= 5 else "") + (" ← 当前" if p == current_phase else "")
+        )
+        cards = get_cards(selected_phase)
+        if cards:
+            for card in cards:
+                with st.container(border=True):
+                    st.markdown(f"### {card.icon} {card.title}")
+                    st.markdown(card.content)
+                    if card.tip:
+                        st.info(f"💡 {card.tip}")
+        else:
+            st.info("该阶段暂无知识卡片")
+
+
+# ═══════════════════════════════════════════
 # 🎯 训练任务
 # ═══════════════════════════════════════════
 elif page == "🎯 训练任务":
@@ -405,6 +475,17 @@ elif page == "🎯 训练任务":
     info = get_phase_info(phase)
     if info:
         st.info(f"**当前阶段：阶段{phase} · {info['name']}** — {info['goal']}")
+
+    # ── 阶段知识卡片 ──
+    phase_cards = get_cards(phase)
+    if phase_cards:
+        with st.expander(f"📖 阶段{phase}知识点 (做任务前先看看)", expanded=True):
+            for card in phase_cards:
+                tabs_k = st.tabs([f"{card.icon} {card.title}"])
+                with tabs_k[0]:
+                    st.markdown(card.content)
+                    if card.tip:
+                        st.success(f"💡 {card.tip}")
 
     # 当前任务
     if task:
